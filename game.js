@@ -1,0 +1,747 @@
+/* Mosquito Killer - plain HTML/canvas game. No framework, no network calls. */
+(function () {
+  "use strict";
+
+  var CFG = GAME_CONFIG;
+  var HIT_RADIUS = 34;      // tap distance (in CSS px, at 800px screen height) that counts as a hit
+  var BEAM_TIME = 0.2;      // seconds a shot stays on screen
+
+  function $(id) { return document.getElementById(id); }
+  function rand(a, b) { return a + Math.random() * (b - a); }
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Level rules (also written in README.md)
+  // ---------------------------------------------------------------------------
+  function levelCount(level) { return 10 + 2 * (level - 1); }                  // L1 = 10, L100 = 208
+  function levelSpeed(level) { return 90 + 1.5 * (level - 1); }               // px/s on a 1000 px wide screen
+  function levelSpawnGap(level) { return Math.max(420, 1100 - 7 * (level - 1)); } // ms between new mosquitoes
+  function scoreFor(kills, missed) { return Math.max(0, 10 * kills - 25 * missed); }
+
+  // ---------------------------------------------------------------------------
+  // Storage: this device only (browser localStorage). Nothing is sent anywhere.
+  // ---------------------------------------------------------------------------
+  var Store = {
+    data: { profiles: {}, lastKey: null },
+    load: function () {
+      var d = null;
+      try { d = JSON.parse(localStorage.getItem(CFG.STORAGE_KEY) || "null"); } catch (e) { d = null; }
+      if (!d || typeof d !== "object" || !d.profiles || typeof d.profiles !== "object") {
+        d = { profiles: {}, lastKey: null };
+      }
+      this.data = d;
+    },
+    save: function () {
+      try { localStorage.setItem(CFG.STORAGE_KEY, JSON.stringify(this.data)); } catch (e) { /* storage full or blocked */ }
+    }
+  };
+
+  function keyOf(name) { return name.trim().toLowerCase(); }
+  function currentProfile() { return Store.data.profiles[Store.data.lastKey] || null; }
+  function characterById(id) {
+    for (var i = 0; i < CHARACTERS.length; i++) if (CHARACTERS[i].id === id) return CHARACTERS[i];
+    return CHARACTERS[0];
+  }
+
+  // ---------------------------------------------------------------------------
+  // Sound. Mosquito buzz clips come from small pools so they can be reused.
+  // Lip sync reads the voice clip's position and a loudness curve computed in config.js.
+  // ---------------------------------------------------------------------------
+  var Sfx = {
+    enabled: true,
+    unlocked: false,
+    buzzPools: [],
+    init: function () {
+      var self = this;
+      MOSQUITO_BUZZ_SOUNDS.forEach(function (src) {
+        var pool = [];
+        for (var i = 0; i < 16; i++) {
+          var a = new Audio(src);
+          a.preload = "auto";
+          a.volume = 0.5;
+          pool.push(a);
+        }
+        self.buzzPools.push(pool);
+      });
+      CHARACTERS.forEach(function (c) {
+        c.voiceEl = new Audio(c.voice);
+        c.voiceEl.preload = "auto";
+        c.img = new Image();
+        c.img.src = c.image;
+      });
+    },
+    // Runs on the first tap, so tablet browsers allow sound later on.
+    unlock: function () {
+      if (this.unlocked) return;
+      this.unlocked = true;
+      var all = [];
+      this.buzzPools.forEach(function (p) { all = all.concat(p); });
+      CHARACTERS.forEach(function (c) { all.push(c.voiceEl); });
+      all.forEach(function (a) {
+        a.muted = true;
+        var done = function () { a.pause(); a.currentTime = 0; a.muted = false; };
+        var p = a.play();
+        if (p && p.then) p.then(done, function () { a.muted = false; });
+        else done();
+      });
+    },
+    // index 0 = enter clip (rising pitch), index 1 = exit clip (falling pitch)
+    play: function (index) {
+      if (!this.enabled || !this.buzzPools[index]) return null;
+      var pool = this.buzzPools[index];
+      for (var i = 0; i < pool.length; i++) {
+        var a = pool[i];
+        if (a.paused) {
+          try { a.currentTime = 0; } catch (e) { /* not loaded yet */ }
+          var p = a.play();
+          if (p && p.catch) p.catch(function () {});
+          return a;
+        }
+      }
+      return null;
+    }
+  };
+
+  // Mouth state for lip sync
+  var mouth = { active: false, startMs: 0, char: null, open: 0 };
+
+  function playVoice(c) {
+    mouth.active = true;
+    mouth.startMs = performance.now();
+    mouth.char = c;
+    if (!Sfx.enabled || !c.voiceEl) return;
+    try {
+      c.voiceEl.pause();
+      c.voiceEl.currentTime = 0;
+      var p = c.voiceEl.play();
+      if (p && p.catch) p.catch(function () {});
+    } catch (e) { /* ignore */ }
+  }
+
+  // Mouth opening (0..1) for this moment: from the voice's position if it is playing,
+  // otherwise from the clock, so the mouth still moves if sound is off or blocked.
+  function mouthTarget(now) {
+    if (!mouth.active || !mouth.char) return 0;
+    var c = mouth.char, L = c.lipsync, t;
+    var v = c.voiceEl;
+    if (Sfx.enabled && v && !v.paused && !v.ended) t = v.currentTime;
+    else t = (now - mouth.startMs) / 1000;
+    var i = Math.floor(t / L.frameSeconds);
+    if (i < 0) return 0;
+    if (i >= L.levels.length) { mouth.active = false; return 0; }
+    return L.levels[i];
+  }
+
+  // ---------------------------------------------------------------------------
+  // Canvas and layout
+  // ---------------------------------------------------------------------------
+  var canvas = $("game-canvas");
+  var ctx = canvas.getContext("2d");
+  var W = 0, H = 0, DPR = 1, U = 1, SPEED_SCALE = 1;
+  var bed = { x: 0, y: 0, w: 0, h: 0, s: 1 };
+  var flyTop = 0, flyBottom = 0;
+  var bgGrad = null;
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = Math.round(W * DPR);
+    canvas.height = Math.round(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    layout();
+  }
+
+  function layout() {
+    var c = game ? game.char : CHARACTERS[0];
+    var crop = c.bedCrop;
+    U = clamp(Math.min(W, H) / 800, 0.5, 2);
+    SPEED_SCALE = Math.max(0.7, W / 1000);
+    var s = Math.min((W * 0.92) / crop.w, (H * 0.4) / crop.h);
+    bed.s = s;
+    bed.w = crop.w * s;
+    bed.h = crop.h * s;
+    bed.x = (W - bed.w) / 2;
+    bed.y = H - bed.h - Math.max(6, H * 0.01);
+    flyTop = Math.max(H * 0.12, 70);
+    flyBottom = bed.y + bed.h * 0.15;
+    bgGrad = ctx.createLinearGradient(0, 0, 0, H);
+    bgGrad.addColorStop(0, "#cfe9ff");
+    bgGrad.addColorStop(0.7, "#eef7ff");
+    bgGrad.addColorStop(1, "#e4efff");
+  }
+
+  function muzzle() {
+    var c = game.char, crop = c.bedCrop;
+    return {
+      x: bed.x + (c.muzzle.x - crop.x) * bed.s,
+      y: bed.y + (c.muzzle.y - crop.y) * bed.s
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Game state
+  // ---------------------------------------------------------------------------
+  var game = null;
+
+  function newGame(level, char) {
+    return {
+      level: level,
+      char: char,
+      count: levelCount(level),
+      kills: 0,
+      missed: 0,
+      speed: levelSpeed(level),
+      gap: levelSpawnGap(level),
+      spawnIn: 700,
+      mos: [],
+      parts: [],
+      beams: [],
+      state: "playing",   // playing | ending | over
+      result: null,       // won | lost
+      endIn: 0
+    };
+  }
+
+  function spawnMosquito() {
+    var g = game;
+    var dir = Math.random() < 0.5 ? 1 : -1;
+    var y = rand(flyTop, Math.max(flyTop + 1, flyBottom));
+    var m = {
+      x: dir > 0 ? -60 * U : W + 60 * U,
+      y: y,
+      baseY: y,
+      dir: dir,
+      speed: g.speed * SPEED_SCALE * rand(0.9, 1.1),
+      amp: rand(12, 30) * U,
+      freq: rand(1.6, 2.6),
+      phase: rand(0, Math.PI * 2),
+      wing: rand(0, Math.PI * 2),
+      t: 0,
+      alive: true,
+      killed: false,
+      buzz: Sfx.play(0)
+    };
+    g.mos.push(m);
+  }
+
+  function burst(x, y) {
+    var cols = ["#b30000", "#ff3b3b", "#ffd23f", "#ffffff"];
+    for (var i = 0; i < 14; i++) {
+      var a = rand(0, Math.PI * 2), sp = rand(80, 260) * U;
+      game.parts.push({
+        x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        life: 0.5, max: 0.5, r: rand(2, 4) * U, col: cols[i % cols.length]
+      });
+    }
+  }
+
+  function onMissed() {
+    var g = game;
+    if (g.state !== "playing") return;
+    g.missed++;
+    if (g.missed >= CFG.MAX_MISSED) {
+      g.state = "ending";
+      g.result = "lost";
+      g.endIn = 0.8;
+    }
+  }
+
+  function killMosquito(m) {
+    var g = game;
+    m.alive = false;
+    m.killed = true;
+    g.kills++;
+    if (m.buzz) { m.buzz.pause(); try { m.buzz.currentTime = 0; } catch (e) {} }
+    burst(m.x, m.y);
+    playVoice(g.char);
+    if (g.kills >= g.count) {
+      g.state = "ending";
+      g.result = "won";
+      g.endIn = 0.8;
+    }
+  }
+
+  function fireAt(px, py) {
+    var g = game;
+    if (!g || g.state !== "playing") return;
+    var mz = muzzle();
+    var target = null, best = Infinity;
+    var r = HIT_RADIUS * U;
+    for (var i = 0; i < g.mos.length; i++) {
+      var m = g.mos[i];
+      if (!m.alive) continue;
+      var d = Math.hypot(m.x - px, m.y - py);
+      if (d <= r && d < best) { best = d; target = m; }
+    }
+    var ex, ey;
+    if (target) {
+      ex = target.x; ey = target.y;
+    } else {
+      var dx = px - mz.x, dy = py - mz.y, len = Math.hypot(dx, dy) || 1;
+      ex = mz.x + (dx / len) * (W + H);
+      ey = mz.y + (dy / len) * (W + H);
+    }
+    g.beams.push({ x0: mz.x, y0: mz.y, x1: ex, y1: ey, life: BEAM_TIME });
+    if (target) killMosquito(target);
+  }
+
+  function finishLevel() {
+    var g = game;
+    g.state = "over";
+    var p = currentProfile();
+    var score = scoreFor(g.kills, g.missed);
+    if (p) {
+      var key = String(g.level);
+      if (p.best[key] == null || score > p.best[key]) p.best[key] = score;
+      if (g.result === "won") {
+        p.unlocked = Math.max(p.unlocked, Math.min(CFG.MAX_LEVEL, g.level + 1));
+      }
+      Store.save();
+    }
+    showEndOverlay(g, score);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Update
+  // ---------------------------------------------------------------------------
+  function update(dt) {
+    var g = game;
+    if (g.state === "playing") {
+      g.spawnIn -= dt * 1000;
+      if (g.spawnIn <= 0) {
+        var alive = 0;
+        for (var i = 0; i < g.mos.length; i++) if (g.mos[i].alive) alive++;
+        if (alive < g.count - g.kills) spawnMosquito();
+        g.spawnIn = g.gap * rand(0.8, 1.2);
+      }
+    }
+
+    var edgeL = -60 * U, edgeR = W + 60 * U;
+    for (var j = 0; j < g.mos.length; j++) {
+      var m = g.mos[j];
+      if (!m.alive) continue;
+      m.t += dt;
+      m.x += m.dir * m.speed * dt;
+      m.y = m.baseY + Math.sin(m.t * m.freq + m.phase) * m.amp;
+      m.wing += dt * 45;
+      if ((m.dir > 0 && m.x > edgeR) || (m.dir < 0 && m.x < edgeL)) {
+        m.alive = false;
+        if (m.buzz) { m.buzz.pause(); try { m.buzz.currentTime = 0; } catch (e) {} }
+        Sfx.play(1);
+        onMissed();
+      }
+    }
+    g.mos = g.mos.filter(function (m) { return m.alive; });
+
+    g.parts.forEach(function (p) {
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 200 * U * dt;
+      p.life -= dt;
+    });
+    g.parts = g.parts.filter(function (p) { return p.life > 0; });
+
+    g.beams.forEach(function (b) { b.life -= dt; });
+    g.beams = g.beams.filter(function (b) { return b.life > 0; });
+
+    if (g.state === "ending") {
+      g.endIn -= dt;
+      if (g.endIn <= 0) finishLevel();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Draw
+  // ---------------------------------------------------------------------------
+  function drawMosquito(m) {
+    var s = U;
+    var flap = Math.sin(m.wing);
+    ctx.save();
+    ctx.translate(m.x, m.y);
+    ctx.scale(m.dir * s, s);
+    ctx.lineCap = "round";
+
+    // legs
+    ctx.strokeStyle = "#2b1d1d";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(6, 3); ctx.lineTo(14, 14); ctx.lineTo(10, 19);
+    ctx.moveTo(0, 3); ctx.lineTo(0, 14); ctx.lineTo(-4, 19);
+    ctx.moveTo(-8, 3); ctx.lineTo(-14, 12); ctx.lineTo(-20, 16);
+    ctx.stroke();
+
+    // wings
+    ctx.fillStyle = "rgba(230, 240, 255, 0.8)";
+    ctx.strokeStyle = "rgba(90, 120, 170, 0.8)";
+    ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    ctx.ellipse(-4, -9, 18, 3 + 6 * Math.abs(flap), -0.5, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(-2, -7, 16, 2.5 + 5 * Math.abs(flap), -0.35, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+
+    // body
+    ctx.fillStyle = "#3b2a2a";
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 20, 4.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(240, 240, 240, 0.85)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    [-12, -6, 0, 6].forEach(function (x) { ctx.moveTo(x, -4); ctx.lineTo(x - 2, 4); });
+    ctx.stroke();
+
+    // head, eye, nose
+    ctx.fillStyle = "#2b1d1d";
+    ctx.beginPath(); ctx.arc(22, -1, 4.5, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "#2b1d1d";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(26, -1); ctx.lineTo(40, 0); ctx.stroke();
+    ctx.fillStyle = "#ff4d4d";
+    ctx.beginPath(); ctx.arc(23, -2.5, 1.6, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawMouth(c, o) {
+    var crop = c.bedCrop, k = bed.s;
+    var mx = bed.x + (c.mouth.x - crop.x) * k;
+    var my = bed.y + (c.mouth.y - crop.y) * k;
+    ctx.save();
+    if (o < 0.12) {
+      ctx.strokeStyle = "#6b1d1d";
+      ctx.lineWidth = Math.max(1.5, 2 * k);
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(mx - 9 * k, my);
+      ctx.quadraticCurveTo(mx, my + 2 * k, mx + 9 * k, my);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = "#4a0d14";
+      ctx.beginPath();
+      ctx.ellipse(mx, my, (5 + 6 * o) * k, (1.5 + 7 * o) * k, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function draw(now) {
+    var g = game, c = g.char;
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, W, H);
+
+    var img = c.img;
+    if (img && img.complete && img.naturalWidth) {
+      ctx.globalCompositeOperation = "multiply";
+      ctx.drawImage(img, c.bedCrop.x, c.bedCrop.y, c.bedCrop.w, c.bedCrop.h, bed.x, bed.y, bed.w, bed.h);
+      ctx.globalCompositeOperation = "source-over";
+    }
+
+    var target = mouthTarget(now);
+    mouth.open += (target - mouth.open) * Math.min(1, 0.03 * 1000 / 60);
+    drawMouth(c, mouth.open);
+
+    g.mos.forEach(drawMosquito);
+
+    var mz = muzzle();
+    g.beams.forEach(function (b) {
+      var a = clamp(b.life / BEAM_TIME, 0, 1);
+      ctx.lineCap = "round";
+      ctx.strokeStyle = "rgba(255, 170, 30, " + (0.85 * a).toFixed(3) + ")";
+      ctx.lineWidth = 10 * U * a + 2;
+      ctx.beginPath(); ctx.moveTo(b.x0, b.y0); ctx.lineTo(b.x1, b.y1); ctx.stroke();
+      ctx.strokeStyle = "rgba(255, 255, 255, " + a.toFixed(3) + ")";
+      ctx.lineWidth = 3 * U * a + 1;
+      ctx.beginPath(); ctx.moveTo(b.x0, b.y0); ctx.lineTo(b.x1, b.y1); ctx.stroke();
+    });
+    g.beams.forEach(function (b) {
+      var a = clamp(b.life / BEAM_TIME, 0, 1);
+      ctx.fillStyle = "rgba(255, 220, 120, " + (0.8 * a).toFixed(3) + ")";
+      ctx.beginPath(); ctx.arc(mz.x, mz.y, (10 + 10 * a) * U, 0, Math.PI * 2); ctx.fill();
+    });
+
+    g.parts.forEach(function (p) {
+      ctx.globalAlpha = clamp(p.life / p.max, 0, 1);
+      ctx.fillStyle = p.col;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+    });
+    ctx.globalAlpha = 1;
+  }
+
+  // ---------------------------------------------------------------------------
+  // HUD
+  // ---------------------------------------------------------------------------
+  var hud = { level: $("hud-level"), missed: $("hud-missed"), left: $("hud-left") };
+  var hudCache = { level: null, missed: null, left: null };
+
+  function updateHud() {
+    var g = game;
+    var values = {
+      level: "Level " + g.level,
+      missed: "Missed " + g.missed + "/" + CFG.MAX_MISSED,
+      left: "Left " + Math.max(0, g.count - g.kills)
+    };
+    ["level", "missed", "left"].forEach(function (k) {
+      if (hudCache[k] !== values[k]) {
+        hudCache[k] = values[k];
+        hud[k].textContent = values[k];
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Screens
+  // ---------------------------------------------------------------------------
+  var SCREENS = ["screen-start", "screen-profile", "screen-menu", "screen-game"];
+  function showScreen(id) {
+    SCREENS.forEach(function (s) { $(s).classList.toggle("active", s === id); });
+    if (id === "screen-game") resize();
+  }
+
+  var endAction = null;
+  function showEndOverlay(g, score) {
+    var title, text, mainLabel;
+    var overlay = $("overlay-end");
+    if (g.result === "won") {
+      title = "Level " + g.level + " cleared!";
+      if (g.level >= CFG.MAX_LEVEL) {
+        text = "You cleared all " + CFG.MAX_LEVEL + " levels. Score: " + score + ".";
+        mainLabel = "Back to menu";
+        endAction = goMenu;
+      } else {
+        text = "Score: " + score + ". Next up: level " + (g.level + 1) + " with " + levelCount(g.level + 1) + " mosquitoes.";
+        mainLabel = "Next level";
+        endAction = function () { startLevel(g.level + 1); };
+      }
+    } else {
+      title = "Game over";
+      text = "You missed " + CFG.MAX_MISSED + " mosquitoes on level " + g.level + ". Score: " + score + ".";
+      mainLabel = "Restart level " + g.level;
+      endAction = function () { startLevel(g.level); };
+    }
+    $("end-title").textContent = title;
+    $("end-text").textContent = text;
+    $("btn-end-main").textContent = mainLabel;
+    overlay.hidden = false;
+  }
+
+  function goMenu() {
+    game = null;
+    overlayHide();
+    renderMenu();
+    showScreen("screen-menu");
+  }
+  function overlayHide() { $("overlay-end").hidden = true; }
+
+  function startLevel(level) {
+    var p = currentProfile();
+    if (!p) { showProfiles(); return; }
+    Sfx.enabled = !!p.sound;
+    mouth.open = 0;
+    mouth.active = false;
+    game = newGame(level, characterById(p.character));
+    hudCache = { level: null, missed: null, left: null };
+    overlayHide();
+    layout();
+    showScreen("screen-game");
+    updateHud();
+  }
+
+  // Profiles
+  function showProfiles() {
+    renderProfiles();
+    $("profile-error").textContent = "";
+    showScreen("screen-profile");
+  }
+
+  function renderProfiles() {
+    var list = $("profile-list");
+    list.innerHTML = "";
+    var profiles = Store.data.profiles;
+    var keys = Object.keys(profiles).sort(function (a, b) {
+      return (profiles[a].created || 0) - (profiles[b].created || 0);
+    });
+    if (!keys.length) {
+      list.appendChild(el("li", "", "No profiles yet. Type a name above to start."));
+      return;
+    }
+    keys.forEach(function (k) {
+      var p = profiles[k];
+      var li = el("li");
+      var info = el("div", "profile-info");
+      info.appendChild(el("strong", "", p.name));
+      info.appendChild(el("span", "", "Level " + p.unlocked + " of " + CFG.MAX_LEVEL));
+      var actions = el("div", "actions");
+      var pick = el("button", "btn small", "Select");
+      pick.type = "button";
+      pick.setAttribute("data-action", "select");
+      pick.setAttribute("data-key", k);
+      var reset = el("button", "btn small danger", "Reset progress");
+      reset.type = "button";
+      reset.setAttribute("data-action", "reset");
+      reset.setAttribute("data-key", k);
+      actions.appendChild(pick);
+      actions.appendChild(reset);
+      li.appendChild(info);
+      li.appendChild(actions);
+      list.appendChild(li);
+    });
+  }
+
+  function selectProfile(k) {
+    Store.data.lastKey = k;
+    Store.save();
+    renderMenu();
+    showScreen("screen-menu");
+  }
+
+  function resetProfile(k) {
+    var p = Store.data.profiles[k];
+    if (!p) return;
+    if (!window.confirm("Reset progress for " + p.name + "? Levels and best scores will go back to the start.")) return;
+    p.unlocked = 1;
+    p.best = {};
+    Store.save();
+    renderProfiles();
+  }
+
+  function createProfile(rawName) {
+    var name = (rawName || "").trim().replace(/\s+/g, " ");
+    var err = $("profile-error");
+    if (!name) { err.textContent = "Please type a name."; return; }
+    var k = keyOf(name);
+    if (Store.data.profiles[k]) { err.textContent = "That name is already used on this device. Select it from the list."; return; }
+    Store.data.profiles[k] = {
+      name: name,
+      created: Date.now(),
+      unlocked: 1,
+      best: {},
+      character: CHARACTERS[0].id,
+      sound: true
+    };
+    $("input-name").value = "";
+    err.textContent = "";
+    selectProfile(k);
+  }
+
+  // Menu
+  function renderMenu() {
+    var p = currentProfile();
+    if (!p) { showProfiles(); return; }
+    $("menu-who").textContent = "Profile: " + p.name;
+
+    var wrap = $("character-list");
+    wrap.innerHTML = "";
+    CHARACTERS.forEach(function (c) {
+      var card = el("button", "char-card" + (p.character === c.id ? " selected" : ""));
+      card.type = "button";
+      card.setAttribute("data-char", c.id);
+      var pic = el("div", "pic");
+      var img = el("img");
+      img.src = c.image;
+      img.alt = "";
+      pic.appendChild(img);
+      card.appendChild(pic);
+      card.appendChild(el("span", "cname", c.name));
+      card.appendChild(el("span", "csub", CFG.CHARACTER_SUBLINE));
+      wrap.appendChild(card);
+    });
+
+    $("menu-level").textContent = "Level " + p.unlocked + " of " + CFG.MAX_LEVEL + " (" + levelCount(p.unlocked) + " mosquitoes)";
+    var best = p.best[String(p.unlocked)];
+    $("menu-best").textContent = best != null ? "Best score on this level: " + best : "Not played this level yet";
+    $("btn-play").textContent = "Play level " + p.unlocked;
+    $("btn-sound").textContent = "Sound: " + (p.sound ? "on" : "off");
+  }
+
+  // ---------------------------------------------------------------------------
+  // Events
+  // ---------------------------------------------------------------------------
+  $("game-name").textContent = CFG.GAME_NAME;
+  document.title = CFG.GAME_NAME;
+  $("powered-by").textContent = CFG.POWERED_BY;
+
+  $("btn-start").addEventListener("click", function () {
+    Sfx.unlock();
+    showProfiles();
+  });
+  $("btn-profile-back").addEventListener("click", function () { showScreen("screen-start"); });
+  $("form-create").addEventListener("submit", function (e) {
+    e.preventDefault();
+    Sfx.unlock();
+    createProfile($("input-name").value);
+  });
+  $("profile-list").addEventListener("click", function (e) {
+    var btn = e.target.closest ? e.target.closest("button[data-action]") : null;
+    if (!btn) return;
+    var k = btn.getAttribute("data-key");
+    if (btn.getAttribute("data-action") === "select") { Sfx.unlock(); selectProfile(k); }
+    else resetProfile(k);
+  });
+  $("btn-switch").addEventListener("click", function () { showProfiles(); });
+  $("character-list").addEventListener("click", function (e) {
+    var card = e.target.closest ? e.target.closest("button[data-char]") : null;
+    var p = currentProfile();
+    if (!card || !p) return;
+    p.character = card.getAttribute("data-char");
+    Store.save();
+    renderMenu();
+  });
+  $("btn-play").addEventListener("click", function () {
+    Sfx.unlock();
+    var p = currentProfile();
+    if (p) startLevel(p.unlocked);
+  });
+  $("btn-sound").addEventListener("click", function () {
+    var p = currentProfile();
+    if (!p) return;
+    p.sound = !p.sound;
+    Sfx.enabled = p.sound;
+    Store.save();
+    renderMenu();
+  });
+  $("btn-quit").addEventListener("click", function () { goMenu(); });
+  $("btn-end-main").addEventListener("click", function () {
+    Sfx.unlock();
+    if (endAction) endAction();
+  });
+  $("btn-end-menu").addEventListener("click", function () { goMenu(); });
+  $("btn-start").addEventListener("pointerdown", function () { Sfx.unlock(); });
+
+  canvas.addEventListener("pointerdown", function (e) {
+    e.preventDefault();
+    Sfx.unlock();
+    if (!game || game.state !== "playing") return;
+    fireAt(e.clientX, e.clientY);
+  }, { passive: false });
+  canvas.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+
+  window.addEventListener("resize", resize);
+  window.addEventListener("orientationchange", resize);
+
+  // Main loop: only does work while the game screen is showing
+  var last = 0;
+  function loop(now) {
+    requestAnimationFrame(loop);
+    if (!game || !$("screen-game").classList.contains("active")) { last = now; return; }
+    var dt = clamp((now - last) / 1000, 0, 0.05);
+    last = now;
+    if (game.state !== "over") update(dt);
+    draw(now);
+    updateHud();
+  }
+
+  // Start
+  Store.load();
+  Sfx.init();
+  mouth.open = 0;
+  resize();
+  requestAnimationFrame(loop);
+})();

@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#0b1a6b">
+  <title>Mosquito Killer</title>
+  <link rel="icon" href="assets/mosquito-killer-logo-app-icon-2026-12-13.jpg">
+  <link rel="apple-touch-icon" href="assets/mosquito-killer-logo-app-icon-2026-12-13.jpg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- Start screen: logo, game name, "Powered by" line -->
+  <section id="screen-start" class="screen active">
+    <img class="logo" id="logo" alt="Mosquito Killer logo" src="assets/mosquito-killer-logo-app-icon-2026-12-13.jpg">
+    <h1 class="game-name" id="game-name"></h1>
+    <p class="powered" id="powered-by"></p>
+    <button class="btn big" id="btn-start" type="button">Start</button>
+  </section>
+
+  <!-- Profile screen: create or pick a profile -->
+  <section id="screen-profile" class="screen">
+    <h2>Choose your profile</h2>
+    <p class="hint">Progress is saved only on this device.</p>
+    <form id="form-create" class="row" autocomplete="off">
+      <input id="input-name" type="text" maxlength="20" placeholder="Type a name" aria-label="Profile name">
+      <button class="btn" type="submit">Create</button>
+    </form>
+    <p class="error" id="profile-error" aria-live="polite"></p>
+    <ul id="profile-list" class="list"></ul>
+    <button class="btn ghost" id="btn-profile-back" type="button">Back</button>
+  </section>
+
+  <!-- Menu: character select, level, sound -->
+  <section id="screen-menu" class="screen">
+    <div class="menu-top">
+      <span class="who" id="menu-who"></span>
+      <button class="btn small ghost" id="btn-switch" type="button">Switch profile</button>
+    </div>
+    <h2>Pick your character</h2>
+    <div id="character-list" class="characters"></div>
+    <div class="level-box">
+      <p>Next level: <strong id="menu-level"></strong></p>
+      <p class="hint" id="menu-best"></p>
+    </div>
+    <div class="menu-actions">
+      <button class="btn big" id="btn-play" type="button">Play</button>
+      <button class="btn ghost" id="btn-sound" type="button">Sound: on</button>
+    </div>
+  </section>
+
+  <!-- Game screen -->
+  <section id="screen-game" class="screen">
+    <canvas id="game-canvas" aria-label="Game area"></canvas>
+    <div class="hud" id="hud">
+      <span id="hud-level">Level 1</span>
+      <span id="hud-missed">Missed 0/3</span>
+      <span id="hud-left">Left 10</span>
+      <button class="btn small ghost" id="btn-quit" type="button">Menu</button>
+    </div>
+
+    <div class="overlay" id="overlay-end" hidden>
+      <div class="card">
+        <h2 id="end-title"></h2>
+        <p id="end-text"></p>
+        <button class="btn big" id="btn-end-main" type="button"></button>
+        <button class="btn ghost" id="btn-end-menu" type="button">Menu</button>
+      </div>
+    </div>
+  </section>
+
+  <script src="config.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>
