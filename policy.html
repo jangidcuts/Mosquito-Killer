@@ -38,6 +38,22 @@
       }
       render("terms", POLICY_TERMS);
       render("privacy", POLICY_PRIVACY);
+      // The one-time notice, in plain Hinglish and English (draft, owner to review).
+      var notice = document.createElement("section");
+      notice.id = "notice";
+      var nh = document.createElement("h1");
+      nh.textContent = POLICY_NOTICE.title;
+      notice.appendChild(nh);
+      POLICY_NOTICE.points.forEach(function (pt) {
+        var p1 = document.createElement("p");
+        p1.textContent = pt.hinglish;
+        var p2 = document.createElement("p");
+        p2.lang = "en";
+        p2.textContent = pt.english;
+        notice.appendChild(p1);
+        notice.appendChild(p2);
+      });
+      root.appendChild(notice);
       document.title = "Terms and Privacy Policy - Mosquito Killer";
     })();
   </script>

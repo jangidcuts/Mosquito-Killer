@@ -29,6 +29,34 @@ const MOSQUITO_BUZZ_SOUNDS = [
   "assets/mosquito-buzz-exit-2026-12-13.wav",
 ];
 
+// Buzz sync. The enter clip plays while the mosquito flies in to its path, the exit
+// clip while it flies out. The buzz is therefore heard for the whole flight.
+const MOSQUITO_SYNC = {
+  // Length of the enter clip in seconds (checked: 2.800 s).
+  ENTER_SECONDS: 2.8,
+  // Length of the exit clip in seconds (checked: 1.300 s).
+  EXIT_SECONDS: 1.3,
+  // Playback speed of the buzz on level 1. 0.5 means half speed, which is slower and deeper.
+  BASE_RATE: 0.5,
+};
+
+// Level 1 mosquito speed in pixels per second, so that its time on screen equals the
+// clips' total length at BASE_RATE. flightWidth is the distance from the off-screen
+// start to the off-screen end, in pixels.
+//   on-screen time on level 1 = (ENTER + EXIT) / BASE_RATE  (8.2 s)
+//   speed = flightWidth / on-screen time
+function level1MosquitoSpeed(flightWidth) {
+  const seconds = (MOSQUITO_SYNC.ENTER_SECONDS + MOSQUITO_SYNC.EXIT_SECONDS) / MOSQUITO_SYNC.BASE_RATE;
+  return flightWidth / seconds;
+}
+
+// The single sync formula. Audio playbackRate for a mosquito with `speed`, where
+// `level1Speed` is level1MosquitoSpeed(). Faster mosquitoes get a faster buzz in step.
+//   playbackRate = BASE_RATE x (speed / level1Speed)
+function buzzPlaybackRate(speed, level1Speed) {
+  return MOSQUITO_SYNC.BASE_RATE * (speed / level1Speed);
+}
+
 // Groups: from some level on, one spawn can bring 2 or 3 mosquitoes in together.
 // Each band gives the chance that a spawn is a pair or a triple; the rest are single.
 // Levels not listed here are single mosquitoes only. Every mosquito in a group counts

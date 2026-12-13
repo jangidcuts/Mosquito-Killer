@@ -5,7 +5,6 @@
   var CFG = GAME_CONFIG;
   var HIT_RADIUS = 34;      // tap distance (in CSS px, at 800px screen height) that counts as a hit
   var BEAM_TIME = 0.2;      // seconds a shot stays on screen
-  var GROUP_STEP_X = 46;    // px between members of one group, along the flight direction (x U)
   var GROUP_STEP_Y = 44;    // px between members of one group, height (x U); above HIT_RADIUS so taps pick one
 
   function $(id) { return document.getElementById(id); }
@@ -22,7 +21,11 @@
   // Level rules (also written in README.md)
   // ---------------------------------------------------------------------------
   function levelCount(level) { return 10 + 2 * (level - 1); }                  // L1 = 10, L100 = 208
-  function levelSpeed(level) { return 90 + 1.5 * (level - 1); }               // px/s on a 1000 px wide screen
+  // Distance a mosquito flies from off-screen on one side to off-screen on the other (px).
+  function flightWidth() { return W + 120 * U; }
+  // Mosquito speed in px/s. Level 1 is set so the flight lasts exactly as long as the
+  // buzz clips at BASE_RATE (config.js MOSQUITO_SYNC). Each level after is 1/60 faster.
+  function levelSpeed(level) { return level1MosquitoSpeed(flightWidth()) * (1 + (level - 1) / 60); }
   function levelSpawnGap(level) { return Math.max(420, 1100 - 7 * (level - 1)); } // ms between spawns (one spawn = one group)
   function levelGroupSize(level) {                                            // 1, 2 or 3 mosquitoes in one spawn (rule in config.js)
     for (var i = 0; i < MOSQUITO_GROUPS.length; i++) {
@@ -105,20 +108,26 @@
         else done();
       });
     },
-    // index 0 = enter clip (rising pitch), index 1 = exit clip (falling pitch)
-    play: function (index) {
+    // index 0 = enter clip (rising pitch), index 1 = exit clip (falling pitch).
+    // rate = playbackRate (slower = longer and deeper). The pool grows when every clip is
+    // busy, so each mosquito on screen gets its own buzz.
+    play: function (index, rate) {
       if (!this.enabled || !this.buzzPools[index]) return null;
       var pool = this.buzzPools[index];
-      for (var i = 0; i < pool.length; i++) {
-        var a = pool[i];
-        if (a.paused) {
-          try { a.currentTime = 0; } catch (e) { /* not loaded yet */ }
-          var p = a.play();
-          if (p && p.catch) p.catch(function () {});
-          return a;
-        }
+      var a = null;
+      for (var i = 0; i < pool.length && !a; i++) if (pool[i].paused) a = pool[i];
+      if (!a) {
+        a = new Audio(MOSQUITO_BUZZ_SOUNDS[index]);
+        a.preload = "auto";
+        pool.push(a);
       }
-      return null;
+      a.volume = 0.5;
+      a.preservesPitch = false; a.mozPreservesPitch = false; a.webkitPreservesPitch = false;
+      a.playbackRate = rate || 1;
+      try { a.currentTime = 0; } catch (e) { /* not loaded yet */ }
+      var p = a.play();
+      if (p && p.catch) p.catch(function () {});
+      return a;
     }
   };
 
@@ -157,7 +166,7 @@
   // ---------------------------------------------------------------------------
   var canvas = $("game-canvas");
   var ctx = canvas.getContext("2d");
-  var W = 0, H = 0, DPR = 1, U = 1, SPEED_SCALE = 1;
+  var W = 0, H = 0, DPR = 1, U = 1;
   var bed = { x: 0, y: 0, w: 0, h: 0, s: 1 };
   var flyTop = 0, flyBottom = 0;
   var bgGrad = null;
@@ -176,7 +185,6 @@
     var c = game ? game.char : CHARACTERS[0];
     var crop = c.bedCrop;
     U = clamp(Math.min(W, H) / 800, 0.5, 2);
-    SPEED_SCALE = Math.max(0.7, W / 1000);
     var s = Math.min((W * 0.92) / crop.w, (H * 0.4) / crop.h);
     bed.s = s;
     bed.w = crop.w * s;
@@ -253,17 +261,24 @@
     for (var k = 0; k < size; k++) spawnMosquito(lane, k, size);
   }
 
-  // Creates one mosquito. slot 0 is the leader; the others trail behind it and sit lower or higher.
+  // Share of each flight spent on the enter clip. The rest is the exit clip.
+  function enterShare() {
+    return MOSQUITO_SYNC.ENTER_SECONDS / (MOSQUITO_SYNC.ENTER_SECONDS + MOSQUITO_SYNC.EXIT_SECONDS);
+  }
+
+  // Creates one mosquito. slot 0 is the leader; the others sit lower or higher on the same start line.
   function spawnMosquito(lane, slot, size) {
     var g = game;
     var dir = lane.dir;
     var y = lane.baseY + (slot - (size - 1) / 2) * GROUP_STEP_Y * U;
+    var D = flightWidth();
+    var speed = g.speed * rand(0.9, 1.1);
     var m = {
-      x: dir > 0 ? -60 * U - slot * GROUP_STEP_X * U : W + 60 * U + slot * GROUP_STEP_X * U,
+      x: dir > 0 ? -60 * U : W + 60 * U,
       y: y,
       baseY: y,
       dir: dir,
-      speed: g.speed * SPEED_SCALE * rand(0.9, 1.1),
+      speed: speed,
       amp: lane.amp,
       freq: lane.freq,
       phase: lane.phase,
@@ -271,9 +286,41 @@
       t: 0,
       alive: true,
       killed: false,
-      buzz: Sfx.play(0)
+      // Buzz: the enter clip plays until the mosquito reaches its path, then the exit clip
+      // plays until it leaves the screen. Both are stretched by the same rate, so the
+      // buzz lasts the whole flight.
+      stage: "enter",
+      travel: 0,
+      enterDist: enterShare() * D,
+      rate: buzzPlaybackRate(speed, level1MosquitoSpeed(D)),
+      buzz: null
     };
+    m.buzz = Sfx.play(0, m.rate);
     g.mos.push(m);
+  }
+
+  function stopBuzz(m) {
+    if (!m.buzz) return;
+    try { m.buzz.pause(); m.buzz.currentTime = 0; } catch (e) { /* ignore */ }
+    m.buzz = null;
+  }
+
+  function stopAllBuzz() {
+    if (game) game.mos.forEach(stopBuzz);
+  }
+
+  // Moves from the enter clip to the exit clip when the mosquito reaches its path, and
+  // fades the exit clip out as the mosquito leaves the screen.
+  function updateBuzz(m, D) {
+    if (m.stage === "enter" && m.travel >= m.enterDist) {
+      stopBuzz(m);
+      m.stage = "exit";
+      m.buzz = Sfx.play(1, m.rate);
+    }
+    if (m.stage === "exit" && m.buzz) {
+      var left = (D - m.travel) / (D - m.enterDist);
+      m.buzz.volume = 0.5 * clamp(left, 0, 1);
+    }
   }
 
   function burst(x, y) {
@@ -303,7 +350,7 @@
     m.alive = false;
     m.killed = true;
     g.kills++;
-    if (m.buzz) { m.buzz.pause(); try { m.buzz.currentTime = 0; } catch (e) {} }
+    stopBuzz(m);
     burst(m.x, m.y);
     playVoice(g.char);
     if (g.kills >= g.count) {
@@ -340,6 +387,7 @@
   function finishLevel() {
     var g = game;
     g.state = "over";
+    stopAllBuzz();
     var p = currentProfile();
     var score = scoreFor(g.kills, g.missed);
     if (p) {
@@ -367,17 +415,20 @@
     }
 
     var edgeL = -60 * U, edgeR = W + 60 * U;
+    var D = flightWidth();
+    var live = g.state !== "over";   // after the level ends, no buzz changes
     for (var j = 0; j < g.mos.length; j++) {
       var m = g.mos[j];
       if (!m.alive) continue;
       m.t += dt;
       m.x += m.dir * m.speed * dt;
+      m.travel += m.speed * dt;
       m.y = m.baseY + Math.sin(m.t * m.freq + m.phase) * m.amp;
       m.wing += dt * 45;
+      if (live) updateBuzz(m, D);
       if ((m.dir > 0 && m.x > edgeR) || (m.dir < 0 && m.x < edgeL)) {
         m.alive = false;
-        if (m.buzz) { m.buzz.pause(); try { m.buzz.currentTime = 0; } catch (e) {} }
-        Sfx.play(1);
+        stopBuzz(m);
         onMissed();
       }
     }
@@ -568,6 +619,7 @@
   }
 
   function goMenu() {
+    stopAllBuzz();
     game = null;
     overlayHide();
     renderMenu();
@@ -579,6 +631,7 @@
     var p = currentProfile();
     if (!p) { renderMenu(); return; }
     Sfx.enabled = !!p.sound;
+    stopAllBuzz();
     mouth.open = 0;
     mouth.active = false;
     game = newGame(level, characterById(p.character));
@@ -592,6 +645,41 @@
   // ---------------------------------------------------------------------------
   // Profiles
   // ---------------------------------------------------------------------------
+  // ---------------------------------------------------------------------------
+  // One-time notice (18+, abusive words, headphones, volume). Shown once per device,
+  // before the first profile screen, and accepted with the button. Text: policy.js.
+  // ---------------------------------------------------------------------------
+  var noticeNext = null;
+  function noticeAccepted() { return Store.data.noticeVersion === POLICY_NOTICE.version; }
+  function renderNotice() {
+    $("notice-title").textContent = POLICY_NOTICE.title;
+    var list = $("notice-list");
+    list.innerHTML = "";
+    POLICY_NOTICE.points.forEach(function (pt) {
+      var li = el("li", "notice-point");
+      li.appendChild(el("span", "notice-hi", pt.hinglish));
+      li.appendChild(el("span", "notice-en", pt.english));
+      list.appendChild(li);
+    });
+    $("btn-notice-ok").textContent = POLICY_NOTICE.button;
+  }
+  // Runs next() at once if the notice was accepted; otherwise shows it first.
+  function gate(next) {
+    if (noticeAccepted()) { next(); return; }
+    noticeNext = next;
+    renderNotice();
+    $("overlay-notice").hidden = false;
+    $("btn-notice-ok").focus();
+  }
+  function acceptNotice() {
+    Store.data.noticeVersion = POLICY_NOTICE.version;
+    Store.save();
+    $("overlay-notice").hidden = true;
+    var next = noticeNext;
+    noticeNext = null;
+    if (next) next();
+  }
+
   function showProfiles() {
     if (!hasProfiles()) { showCreate(); return; }
     renderProfiles();
@@ -662,7 +750,7 @@
     if (!/^\d{1,3}$/.test(ageText) || age < 1 || age > 120) { err.textContent = "Please type your age."; return; }
     if (age < POLICY_AGE_LIMIT) {
       // No profile is created. The age is not saved.
-      err.textContent = "A parent or guardian must create the profile for players under " + POLICY_AGE_LIMIT + ".";
+      err.textContent = "Sorry, only players aged " + POLICY_AGE_LIMIT + " or above can create a profile on this device.";
       return;
     }
     if (!$("input-consent").checked) {
@@ -731,15 +819,16 @@
   $("game-name").textContent = CFG.GAME_NAME;
   document.title = CFG.GAME_NAME;
   $("powered-by").textContent = CFG.POWERED_BY;
-  $("age-limit-note").textContent = "Players under " + POLICY_AGE_LIMIT + " need a parent or guardian to create the profile.";
+  $("age-limit-note").textContent = "Only players aged " + POLICY_AGE_LIMIT + " or above can create a profile.";
 
   $("btn-start").addEventListener("click", function () {
     Sfx.unlock();
-    showProfiles();
+    gate(showProfiles);
   });
   $("btn-start").addEventListener("pointerdown", function () { Sfx.unlock(); });
+  $("btn-notice-ok").addEventListener("click", function () { acceptNotice(); });
   $("btn-profile-back").addEventListener("click", function () { showScreen("screen-start"); });
-  $("btn-profile-new").addEventListener("click", function () { showCreate(); });
+  $("btn-profile-new").addEventListener("click", function () { gate(showCreate); });
   $("btn-create-back").addEventListener("click", function () { showProfiles(); });
   $("form-create").addEventListener("submit", function (e) {
     e.preventDefault();
@@ -764,8 +853,10 @@
   });
   $("btn-play").addEventListener("click", function () {
     Sfx.unlock();
-    var p = currentProfile();
-    if (p) startLevel(p.unlocked);
+    gate(function () {
+      var p = currentProfile();
+      if (p) startLevel(p.unlocked);
+    });
   });
   $("btn-sound").addEventListener("click", function () {
     var p = currentProfile();

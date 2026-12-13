@@ -10,10 +10,38 @@
 // ============================================================================
 
 // Minimum age to create a profile on this device. Change this one number.
-const POLICY_AGE_LIMIT = 13;
+const POLICY_AGE_LIMIT = 18;
 
 // Version of the text below. Saved with each profile when it is created.
-const POLICY_VERSION = "draft-1";
+const POLICY_VERSION = "draft-2";
+
+// One-time notice shown before the first game and on the create-profile page.
+// DRAFT: owner must review the wording before launch.
+// The player must tap the button to continue. Stored once per device as
+// noticeVersion. Change the version when the text changes, so it is shown again.
+const POLICY_NOTICE = {
+  version: "draft-1",
+  title: "Before you play",
+  button: "I understand",
+  points: [
+    {
+      hinglish: "Yeh game 18 saal aur usse upar ke logon ke liye hai.",
+      english: "This game is for people aged 18 and above.",
+    },
+    {
+      hinglish: "Game mein character ki awaaz mein gaali (गाली) jaise shabd ho sakte hain.",
+      english: "The game may contain abusive words (गाली) in the character's voice.",
+    },
+    {
+      hinglish: "Sound effects ke liye headphones lagayein.",
+      english: "Use headphones for the sound effects.",
+    },
+    {
+      hinglish: "Awaaz itni rakhein ki aaram se sun sakein.",
+      english: "Play at a comfortable volume.",
+    },
+  ],
+};
 
 const POLICY_TERMS = {
   title: "Terms of use",
@@ -27,7 +55,7 @@ const POLICY_TERMS = {
     {
       heading: "2. Who can create a profile",
       text: [
-        "A profile can be created by a player aged " + POLICY_AGE_LIMIT + " or older. A younger player needs a parent or guardian to create the profile.",
+        "A profile can be created only by a player aged " + POLICY_AGE_LIMIT + " or older. A player under " + POLICY_AGE_LIMIT + " cannot create a profile on this device.",
       ],
     },
     {

@@ -39,7 +39,7 @@
         <input id="input-name" type="text" maxlength="20" placeholder="Type a name" aria-label="Your name">
       </label>
       <label class="field">
-        <span>Your age</span>
+        <span>Your age (18 or above)</span>
         <input id="input-age" type="text" inputmode="numeric" maxlength="3" placeholder="Age" aria-label="Your age">
       </label>
       <p class="hint" id="age-limit-note"></p>
@@ -90,6 +90,15 @@
       </div>
     </div>
   </section>
+
+  <!-- One-time notice: shown before the first profile screen. Text comes from policy.js. Draft: owner to review. -->
+  <div class="notice-overlay" id="overlay-notice" hidden>
+    <div class="notice-card" role="dialog" aria-modal="true" aria-labelledby="notice-title">
+      <h2 id="notice-title"></h2>
+      <ul class="notice-list" id="notice-list"></ul>
+      <button class="btn big" id="btn-notice-ok" type="button">I understand</button>
+    </div>
+  </div>
 
   <script src="config.js"></script>
   <script src="policy.js"></script>
