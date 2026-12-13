@@ -17,8 +17,15 @@ It runs inside the browser. It is not an app to install.
 - Each level has `10 + 2 × (level − 1)` mosquitoes. Level 1 has 10, level 100 has 208.
 - Mosquitoes get faster and arrive more often as the level goes up:
   - Speed: `90 + 1.5 × (level − 1)` pixels per second, on a 1000 px wide screen. It scales with the screen width.
-  - Gap between new mosquitoes: `max(420, 1100 − 7 × (level − 1))` milliseconds.
-- A mosquito that flies off the screen without being tapped counts as a miss.
+  - Gap between new spawns: `max(420, 1100 − 7 × (level − 1))` milliseconds.
+  - At level 1: gap 1100 ms, speed 90 px/s. At level 50: gap 757 ms, speed 163.5 px/s. At level 100: gap 420 ms (the minimum), speed 238.5 px/s.
+- Groups: from level 11 on, a spawn can bring 2 or 3 mosquitoes in together. They enter at the same moment, at slightly different heights and spacing, so they do not overlap. A spawn never puts more mosquitoes on screen than the level still needs.
+  - Levels 1–10: single mosquitoes only.
+  - Levels 11–30: 25% of spawns are pairs.
+  - Levels 31–70: 40% of spawns are pairs and 15% are triples.
+  - Levels 71–100: 25% of spawns are pairs and 50% are triples.
+  - The chances are in the `MOSQUITO_GROUPS` list in `config.js`. Each mosquito in a group counts once toward the level total.
+- A mosquito that flies off the screen without being tapped counts as a miss. Each mosquito in a group counts separately.
 - 3 misses = game over. Restart replays the same level from the start.
 - Clearing a level unlocks the next one.
 - Score for a level: 10 points per kill, minus 25 per miss (never below 0). The best score for each level is kept.
@@ -47,6 +54,7 @@ All of these are in `config.js`:
 - Line under the character name: `GAME_CONFIG.CHARACTER_SUBLINE` (currently "Subscribe").
 - Game name: `GAME_CONFIG.GAME_NAME`.
 - Mosquito sounds: `MOSQUITO_BUZZ_SOUNDS` (enter first, exit second).
+- Mosquito groups: `MOSQUITO_GROUPS` (which levels can bring pairs or triples, and how often). Set a chance to 0 to switch a band off.
 
 ### Adding a character
 

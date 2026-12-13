@@ -5,6 +5,8 @@
   var CFG = GAME_CONFIG;
   var HIT_RADIUS = 34;      // tap distance (in CSS px, at 800px screen height) that counts as a hit
   var BEAM_TIME = 0.2;      // seconds a shot stays on screen
+  var GROUP_STEP_X = 46;    // px between members of one group, along the flight direction (x U)
+  var GROUP_STEP_Y = 44;    // px between members of one group, height (x U); above HIT_RADIUS so taps pick one
 
   function $(id) { return document.getElementById(id); }
   function rand(a, b) { return a + Math.random() * (b - a); }
@@ -21,7 +23,18 @@
   // ---------------------------------------------------------------------------
   function levelCount(level) { return 10 + 2 * (level - 1); }                  // L1 = 10, L100 = 208
   function levelSpeed(level) { return 90 + 1.5 * (level - 1); }               // px/s on a 1000 px wide screen
-  function levelSpawnGap(level) { return Math.max(420, 1100 - 7 * (level - 1)); } // ms between new mosquitoes
+  function levelSpawnGap(level) { return Math.max(420, 1100 - 7 * (level - 1)); } // ms between spawns (one spawn = one group)
+  function levelGroupSize(level) {                                            // 1, 2 or 3 mosquitoes in one spawn (rule in config.js)
+    for (var i = 0; i < MOSQUITO_GROUPS.length; i++) {
+      var b = MOSQUITO_GROUPS[i];
+      if (level < b.fromLevel || level > b.toLevel) continue;
+      var r = Math.random();
+      if (r < b.tripleChance) return 3;
+      if (r < b.tripleChance + b.pairChance) return 2;
+      return 1;
+    }
+    return 1;
+  }
   function scoreFor(kills, missed) { return Math.max(0, 10 * kills - 25 * missed); }
 
   // ---------------------------------------------------------------------------
@@ -209,19 +222,42 @@
     };
   }
 
-  function spawnMosquito() {
+  // One spawn event: a single mosquito, or a pair or triple from the group rule.
+  // Members share one lane (same direction, height band and wobble), so they keep their
+  // spacing and do not overlap. Never more on screen than the level still needs.
+  function spawnGroup() {
     var g = game;
-    var dir = Math.random() < 0.5 ? 1 : -1;
-    var y = rand(flyTop, Math.max(flyTop + 1, flyBottom));
+    var alive = 0;
+    for (var i = 0; i < g.mos.length; i++) if (g.mos[i].alive) alive++;
+    var size = Math.min(levelGroupSize(g.level), g.count - g.kills - alive);
+    if (size < 1) return;
+
+    var half = (size - 1) / 2 * GROUP_STEP_Y * U;
+    var y0 = rand(flyTop, Math.max(flyTop + 1, flyBottom));
+    var lane = {
+      dir: Math.random() < 0.5 ? 1 : -1,
+      baseY: clamp(y0, flyTop + half, Math.max(flyTop + half, flyBottom - half)),
+      amp: rand(12, 30) * U,
+      freq: rand(1.6, 2.6),
+      phase: rand(0, Math.PI * 2)
+    };
+    for (var k = 0; k < size; k++) spawnMosquito(lane, k, size);
+  }
+
+  // Creates one mosquito. slot 0 is the leader; the others trail behind it and sit lower or higher.
+  function spawnMosquito(lane, slot, size) {
+    var g = game;
+    var dir = lane.dir;
+    var y = lane.baseY + (slot - (size - 1) / 2) * GROUP_STEP_Y * U;
     var m = {
-      x: dir > 0 ? -60 * U : W + 60 * U,
+      x: dir > 0 ? -60 * U - slot * GROUP_STEP_X * U : W + 60 * U + slot * GROUP_STEP_X * U,
       y: y,
       baseY: y,
       dir: dir,
       speed: g.speed * SPEED_SCALE * rand(0.9, 1.1),
-      amp: rand(12, 30) * U,
-      freq: rand(1.6, 2.6),
-      phase: rand(0, Math.PI * 2),
+      amp: lane.amp,
+      freq: lane.freq,
+      phase: lane.phase,
       wing: rand(0, Math.PI * 2),
       t: 0,
       alive: true,
@@ -316,9 +352,7 @@
     if (g.state === "playing") {
       g.spawnIn -= dt * 1000;
       if (g.spawnIn <= 0) {
-        var alive = 0;
-        for (var i = 0; i < g.mos.length; i++) if (g.mos[i].alive) alive++;
-        if (alive < g.count - g.kills) spawnMosquito();
+        spawnGroup();
         g.spawnIn = g.gap * rand(0.8, 1.2);
       }
     }

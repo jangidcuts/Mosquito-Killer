@@ -29,6 +29,16 @@ const MOSQUITO_BUZZ_SOUNDS = [
   "assets/mosquito-buzz-exit-2026-12-13.wav",
 ];
 
+// Groups: from some level on, one spawn can bring 2 or 3 mosquitoes in together.
+// Each band gives the chance that a spawn is a pair or a triple; the rest are single.
+// Levels not listed here are single mosquitoes only. Every mosquito in a group counts
+// toward the level total. See README.md (Rules).
+const MOSQUITO_GROUPS = [
+  { fromLevel: 11, toLevel: 30,  pairChance: 0.25, tripleChance: 0 },
+  { fromLevel: 31, toLevel: 70,  pairChance: 0.4,  tripleChance: 0.15 },
+  { fromLevel: 71, toLevel: 100, pairChance: 0.25, tripleChance: 0.5 },
+];
+
 // Characters. To add a new one: add an entry with its own image, voice file and
 // lip-sync curve (see the README). The first entry is the default.
 //
