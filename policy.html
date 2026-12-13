@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1a6b">
+  <title>Terms and Privacy Policy - Mosquito Killer</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="policy-page">
+  <main class="policy">
+    <p class="draft-banner">DRAFT, owner must review; not legal advice.</p>
+    <p class="back"><a href="index.html">Back to the game</a></p>
+    <div id="policy-content"></div>
+  </main>
+  <!-- The text itself is in policy.js (one file). This page only shows it. -->
+  <script src="policy.js"></script>
+  <script>
+    (function () {
+      var root = document.getElementById("policy-content");
+      function render(id, doc) {
+        var sec = document.createElement("section");
+        sec.id = id;
+        var h = document.createElement("h1");
+        h.textContent = doc.title;
+        sec.appendChild(h);
+        doc.sections.forEach(function (s) {
+          var sh = document.createElement("h2");
+          sh.textContent = s.heading;
+          sec.appendChild(sh);
+          s.text.forEach(function (t) {
+            var p = document.createElement("p");
+            p.textContent = t;
+            sec.appendChild(p);
+          });
+        });
+        root.appendChild(sec);
+      }
+      render("terms", POLICY_TERMS);
+      render("privacy", POLICY_PRIVACY);
+      document.title = "Terms and Privacy Policy - Mosquito Killer";
+    })();
+  </script>
+</body>
+</html>

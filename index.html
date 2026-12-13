@@ -12,7 +12,7 @@
 </head>
 <body>
 
-  <!-- Start screen: logo, game name, "Powered by" line -->
+  <!-- Splash: logo, game name, "Powered by" line -->
   <section id="screen-start" class="screen active">
     <img class="logo" id="logo" alt="Mosquito Killer logo" src="assets/mosquito-killer-logo-app-icon-2026-12-13.jpg">
     <h1 class="game-name" id="game-name"></h1>
@@ -20,20 +20,40 @@
     <button class="btn big" id="btn-start" type="button">Start</button>
   </section>
 
-  <!-- Profile screen: create or pick a profile -->
+  <!-- Profile list: tap a profile to open it, or create a new one -->
   <section id="screen-profile" class="screen">
     <h2>Choose your profile</h2>
     <p class="hint">Progress is saved only on this device.</p>
-    <form id="form-create" class="row" autocomplete="off">
-      <input id="input-name" type="text" maxlength="20" placeholder="Type a name" aria-label="Profile name">
-      <button class="btn" type="submit">Create</button>
-    </form>
-    <p class="error" id="profile-error" aria-live="polite"></p>
     <ul id="profile-list" class="list"></ul>
+    <p class="error" id="profile-error" aria-live="polite"></p>
+    <button class="btn big" id="btn-profile-new" type="button">Create new</button>
     <button class="btn ghost" id="btn-profile-back" type="button">Back</button>
   </section>
 
-  <!-- Menu: character select, level, sound -->
+  <!-- Create profile: name and age are required; the Terms and Privacy Policy must be agreed to -->
+  <section id="screen-create" class="screen">
+    <h2>Create your profile</h2>
+    <form id="form-create" class="form" autocomplete="off" novalidate>
+      <label class="field">
+        <span>Your name</span>
+        <input id="input-name" type="text" maxlength="20" placeholder="Type a name" aria-label="Your name">
+      </label>
+      <label class="field">
+        <span>Your age</span>
+        <input id="input-age" type="text" inputmode="numeric" maxlength="3" placeholder="Age" aria-label="Your age">
+      </label>
+      <p class="hint" id="age-limit-note"></p>
+      <label class="check">
+        <input id="input-consent" type="checkbox">
+        <span>I agree to the <a href="policy.html#terms" target="_blank" rel="noopener">Terms</a> and <a href="policy.html#privacy" target="_blank" rel="noopener">Privacy Policy</a></span>
+      </label>
+      <p class="error" id="create-error" aria-live="polite"></p>
+      <button class="btn big" id="btn-create" type="submit">Create profile</button>
+    </form>
+    <button class="btn ghost" id="btn-create-back" type="button">Back</button>
+  </section>
+
+  <!-- Menu: profile name and level, character select, play -->
   <section id="screen-menu" class="screen">
     <div class="menu-top">
       <span class="who" id="menu-who"></span>
@@ -55,9 +75,9 @@
   <section id="screen-game" class="screen">
     <canvas id="game-canvas" aria-label="Game area"></canvas>
     <div class="hud" id="hud">
-      <span id="hud-level">Level 1</span>
-      <span id="hud-missed">Missed 0/3</span>
-      <span id="hud-left">Left 10</span>
+      <span class="hud-item" id="hud-level">Level 1 of 100</span>
+      <span class="hud-item" id="hud-missed">Missed 0 / 3</span>
+      <span class="hud-item" id="hud-left">Left 10</span>
       <button class="btn small ghost" id="btn-quit" type="button">Menu</button>
     </div>
 
@@ -72,6 +92,7 @@
   </section>
 
   <script src="config.js"></script>
+  <script src="policy.js"></script>
   <script src="game.js"></script>
 </body>
 </html>

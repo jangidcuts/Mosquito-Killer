@@ -56,6 +56,7 @@
   };
 
   function keyOf(name) { return name.trim().toLowerCase(); }
+  function hasProfiles() { return Object.keys(Store.data.profiles).length > 0; }
   function currentProfile() { return Store.data.profiles[Store.data.lastKey] || null; }
   function characterById(id) {
     for (var i = 0; i < CHARACTERS.length; i++) if (CHARACTERS[i].id === id) return CHARACTERS[i];
@@ -137,18 +138,18 @@
     } catch (e) { /* ignore */ }
   }
 
-  // Mouth opening (0..1) for this moment: from the voice's position if it is playing,
-  // otherwise from the clock, so the mouth still moves if sound is off or blocked.
+  // Mouth opening (0..1) for this moment. While the voice plays, it follows the voice's position.
+  // If sound is off or blocked, it follows the clock for the clip length instead.
+  // It returns 0 and stops once the clip has ended.
   function mouthTarget(now) {
     if (!mouth.active || !mouth.char) return 0;
-    var c = mouth.char, L = c.lipsync, t;
-    var v = c.voiceEl;
-    if (Sfx.enabled && v && !v.paused && !v.ended) t = v.currentTime;
+    var c = mouth.char, L = c.lipsync, t, v = c.voiceEl;
+    if (Sfx.enabled && v && v.ended) { mouth.active = false; return 0; }
+    if (Sfx.enabled && v && !v.paused) t = v.currentTime;
     else t = (now - mouth.startMs) / 1000;
-    var i = Math.floor(t / L.frameSeconds);
-    if (i < 0) return 0;
-    if (i >= L.levels.length) { mouth.active = false; return 0; }
-    return L.levels[i];
+    if (t < 0 || t >= L.seconds) { mouth.active = false; return 0; }
+    var i = Math.min(Math.floor(t / L.frameSeconds), L.levels.length - 1);
+    return L.levels[i] || 0;
   }
 
   // ---------------------------------------------------------------------------
@@ -182,7 +183,7 @@
     bed.h = crop.h * s;
     bed.x = (W - bed.w) / 2;
     bed.y = H - bed.h - Math.max(6, H * 0.01);
-    flyTop = Math.max(H * 0.12, 70);
+    flyTop = Math.max(H * 0.12, 84);
     flyBottom = bed.y + bed.h * 0.15;
     bgGrad = ctx.createLinearGradient(0, 0, 0, H);
     bgGrad.addColorStop(0, "#cfe9ff");
@@ -190,12 +191,20 @@
     bgGrad.addColorStop(1, "#e4efff");
   }
 
-  function muzzle() {
-    var c = game.char, crop = c.bedCrop;
+  // Converts a position given in percent of the whole character image (x, y) to screen pixels.
+  function pctToScreen(c, p) {
+    var crop = c.bedCrop;
+    var px = p.x / 100 * c.imageSize.w;
+    var py = p.y / 100 * c.imageSize.h;
     return {
-      x: bed.x + (c.muzzle.x - crop.x) * bed.s,
-      y: bed.y + (c.muzzle.y - crop.y) * bed.s
+      x: bed.x + (px - crop.x) * bed.s,
+      y: bed.y + (py - crop.y) * bed.s
     };
+  }
+
+  // Where the shot starts and where the aim starts from: the shooting hand (config.js shotOrigin).
+  function shotOrigin() {
+    return pctToScreen(game.char, game.char.shotOrigin);
   }
 
   // ---------------------------------------------------------------------------
@@ -307,7 +316,7 @@
   function fireAt(px, py) {
     var g = game;
     if (!g || g.state !== "playing") return;
-    var mz = muzzle();
+    var mz = shotOrigin();
     var target = null, best = Infinity;
     var r = HIT_RADIUS * U;
     for (var i = 0; i < g.mos.length; i++) {
@@ -444,25 +453,16 @@
     ctx.restore();
   }
 
+  // Dark open mouth on the character's face. Opens with the voice loudness (o, 0..1).
+  // Below a small opening nothing is drawn, so the painted mouth shows through.
   function drawMouth(c, o) {
-    var crop = c.bedCrop, k = bed.s;
-    var mx = bed.x + (c.mouth.x - crop.x) * k;
-    var my = bed.y + (c.mouth.y - crop.y) * k;
+    if (o < 0.03) return;
+    var p = pctToScreen(c, c.mouth), k = bed.s;
     ctx.save();
-    if (o < 0.12) {
-      ctx.strokeStyle = "#6b1d1d";
-      ctx.lineWidth = Math.max(1.5, 2 * k);
-      ctx.lineCap = "round";
-      ctx.beginPath();
-      ctx.moveTo(mx - 9 * k, my);
-      ctx.quadraticCurveTo(mx, my + 2 * k, mx + 9 * k, my);
-      ctx.stroke();
-    } else {
-      ctx.fillStyle = "#4a0d14";
-      ctx.beginPath();
-      ctx.ellipse(mx, my, (5 + 6 * o) * k, (1.5 + 7 * o) * k, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    ctx.fillStyle = "#2a0609";
+    ctx.beginPath();
+    ctx.ellipse(p.x, p.y, (2 + 12 * o) * k, (1 + 7 * o) * k, 0, 0, Math.PI * 2);
+    ctx.fill();
     ctx.restore();
   }
 
@@ -479,12 +479,13 @@
     }
 
     var target = mouthTarget(now);
-    mouth.open += (target - mouth.open) * Math.min(1, 0.03 * 1000 / 60);
+    if (!mouth.active) mouth.open = 0;
+    else mouth.open += (target - mouth.open) * Math.min(1, 0.03 * 1000 / 60);
     drawMouth(c, mouth.open);
 
     g.mos.forEach(drawMosquito);
 
-    var mz = muzzle();
+    var mz = shotOrigin();
     g.beams.forEach(function (b) {
       var a = clamp(b.life / BEAM_TIME, 0, 1);
       ctx.lineCap = "round";
@@ -518,8 +519,8 @@
   function updateHud() {
     var g = game;
     var values = {
-      level: "Level " + g.level,
-      missed: "Missed " + g.missed + "/" + CFG.MAX_MISSED,
+      level: "Level " + g.level + " of " + CFG.MAX_LEVEL,
+      missed: "Missed " + g.missed + " / " + CFG.MAX_MISSED,
       left: "Left " + Math.max(0, g.count - g.kills)
     };
     ["level", "missed", "left"].forEach(function (k) {
@@ -533,7 +534,7 @@
   // ---------------------------------------------------------------------------
   // Screens
   // ---------------------------------------------------------------------------
-  var SCREENS = ["screen-start", "screen-profile", "screen-menu", "screen-game"];
+  var SCREENS = ["screen-start", "screen-profile", "screen-create", "screen-menu", "screen-game"];
   function showScreen(id) {
     SCREENS.forEach(function (s) { $(s).classList.toggle("active", s === id); });
     if (id === "screen-game") resize();
@@ -576,7 +577,7 @@
 
   function startLevel(level) {
     var p = currentProfile();
-    if (!p) { showProfiles(); return; }
+    if (!p) { renderMenu(); return; }
     Sfx.enabled = !!p.sound;
     mouth.open = 0;
     mouth.active = false;
@@ -588,8 +589,11 @@
     updateHud();
   }
 
+  // ---------------------------------------------------------------------------
   // Profiles
+  // ---------------------------------------------------------------------------
   function showProfiles() {
+    if (!hasProfiles()) { showCreate(); return; }
     renderProfiles();
     $("profile-error").textContent = "";
     showScreen("screen-profile");
@@ -602,29 +606,21 @@
     var keys = Object.keys(profiles).sort(function (a, b) {
       return (profiles[a].created || 0) - (profiles[b].created || 0);
     });
-    if (!keys.length) {
-      list.appendChild(el("li", "", "No profiles yet. Type a name above to start."));
-      return;
-    }
     keys.forEach(function (k) {
       var p = profiles[k];
-      var li = el("li");
-      var info = el("div", "profile-info");
-      info.appendChild(el("strong", "", p.name));
-      info.appendChild(el("span", "", "Level " + p.unlocked + " of " + CFG.MAX_LEVEL));
-      var actions = el("div", "actions");
-      var pick = el("button", "btn small", "Select");
-      pick.type = "button";
-      pick.setAttribute("data-action", "select");
-      pick.setAttribute("data-key", k);
-      var reset = el("button", "btn small danger", "Reset progress");
+      var li = el("li", "profile-item");
+      var card = el("button", "profile-card");
+      card.type = "button";
+      card.setAttribute("data-action", "select");
+      card.setAttribute("data-key", k);
+      card.appendChild(el("strong", "pname", p.name));
+      card.appendChild(el("span", "plevel", "Level " + p.unlocked + " of " + CFG.MAX_LEVEL));
+      var reset = el("button", "link-btn", "Reset progress");
       reset.type = "button";
       reset.setAttribute("data-action", "reset");
       reset.setAttribute("data-key", k);
-      actions.appendChild(pick);
-      actions.appendChild(reset);
-      li.appendChild(info);
-      li.appendChild(actions);
+      li.appendChild(card);
+      li.appendChild(reset);
       list.appendChild(li);
     });
   }
@@ -646,30 +642,58 @@
     renderProfiles();
   }
 
-  function createProfile(rawName) {
-    var name = (rawName || "").trim().replace(/\s+/g, " ");
-    var err = $("profile-error");
+  // Create-profile form: name and age are required, and the Terms and Privacy Policy must be agreed to.
+  function showCreate() {
+    $("input-name").value = "";
+    $("input-age").value = "";
+    $("input-consent").checked = false;
+    $("create-error").textContent = "";
+    $("btn-create-back").hidden = !hasProfiles();
+    showScreen("screen-create");
+  }
+
+  function createProfile() {
+    var err = $("create-error");
+    var name = $("input-name").value.trim().replace(/\s+/g, " ");
+    var ageText = $("input-age").value.trim();
+    var age = parseInt(ageText, 10);
+    err.textContent = "";
     if (!name) { err.textContent = "Please type a name."; return; }
+    if (!/^\d{1,3}$/.test(ageText) || age < 1 || age > 120) { err.textContent = "Please type your age."; return; }
+    if (age < POLICY_AGE_LIMIT) {
+      // No profile is created. The age is not saved.
+      err.textContent = "A parent or guardian must create the profile for players under " + POLICY_AGE_LIMIT + ".";
+      return;
+    }
+    if (!$("input-consent").checked) {
+      err.textContent = "Please tick the box to agree to the Terms and Privacy Policy.";
+      return;
+    }
     var k = keyOf(name);
-    if (Store.data.profiles[k]) { err.textContent = "That name is already used on this device. Select it from the list."; return; }
+    if (Store.data.profiles[k]) {
+      err.textContent = "That name is already used on this device. Pick it from the list, or type another name.";
+      return;
+    }
     Store.data.profiles[k] = {
       name: name,
       created: Date.now(),
+      agreedAt: new Date().toISOString(),
+      policyVersion: POLICY_VERSION,
       unlocked: 1,
       best: {},
       character: CHARACTERS[0].id,
       sound: true
     };
-    $("input-name").value = "";
-    err.textContent = "";
     selectProfile(k);
   }
 
+  // ---------------------------------------------------------------------------
   // Menu
+  // ---------------------------------------------------------------------------
   function renderMenu() {
     var p = currentProfile();
     if (!p) { showProfiles(); return; }
-    $("menu-who").textContent = "Profile: " + p.name;
+    $("menu-who").textContent = p.name + " · Level " + p.unlocked + " of " + CFG.MAX_LEVEL;
 
     var wrap = $("character-list");
     wrap.innerHTML = "";
@@ -681,6 +705,12 @@
       var img = el("img");
       img.src = c.image;
       img.alt = "";
+      // Show only the cardCrop part of the image (3:4): the head and shoulders fill the card.
+      // Positions are percent of the card: width and left use the card width, top uses the card height (4/3 of width).
+      var cc = c.cardCrop;
+      img.style.width = (c.imageSize.w / cc.w * 100) + "%";
+      img.style.left = (-cc.x / cc.w * 100) + "%";
+      img.style.top = (-cc.y / cc.w * 75) + "%";
       pic.appendChild(img);
       card.appendChild(pic);
       card.appendChild(el("span", "cname", c.name));
@@ -701,16 +731,20 @@
   $("game-name").textContent = CFG.GAME_NAME;
   document.title = CFG.GAME_NAME;
   $("powered-by").textContent = CFG.POWERED_BY;
+  $("age-limit-note").textContent = "Players under " + POLICY_AGE_LIMIT + " need a parent or guardian to create the profile.";
 
   $("btn-start").addEventListener("click", function () {
     Sfx.unlock();
     showProfiles();
   });
+  $("btn-start").addEventListener("pointerdown", function () { Sfx.unlock(); });
   $("btn-profile-back").addEventListener("click", function () { showScreen("screen-start"); });
+  $("btn-profile-new").addEventListener("click", function () { showCreate(); });
+  $("btn-create-back").addEventListener("click", function () { showProfiles(); });
   $("form-create").addEventListener("submit", function (e) {
     e.preventDefault();
     Sfx.unlock();
-    createProfile($("input-name").value);
+    createProfile();
   });
   $("profile-list").addEventListener("click", function (e) {
     var btn = e.target.closest ? e.target.closest("button[data-action]") : null;
@@ -747,7 +781,6 @@
     if (endAction) endAction();
   });
   $("btn-end-menu").addEventListener("click", function () { goMenu(); });
-  $("btn-start").addEventListener("pointerdown", function () { Sfx.unlock(); });
 
   canvas.addEventListener("pointerdown", function (e) {
     e.preventDefault();
